@@ -13,49 +13,35 @@ const NHDAPI_BASE = 'https://nhdapi.st';
 const USER_AGENT = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36';
 
 // ============================================================================
-// SONICPESA PAYMENT GATEWAY CONFIGURATION (Render.com Environment Variables)
+// FIMIPAY PAYMENT GATEWAY CONFIGURATION (Render.com Environment Variables)
 // ============================================================================
-const SONICPESA_BASE_URL = (process.env.SONICPESA_BASE_URL || 'https://api.sonicpesa.com/api/v1').replace(/\/+$/, '');
+const FIMIPAY_BASE_URL = (process.env.FIMIPAY_BASE_URL || 'https://fimipay.com/api/v1').replace(/\/+$/, '');
 
-function getSonicPesaCredentials() {
-    const rawKey = (
-        process.env.SONICPESA_API_KEY ||
-        process.env.SONICPESA_KEY ||
-        process.env.X_API_KEY ||
+function getFimiPaySecretKey() {
+    return (
+        process.env.FIMIPAY_SECRET_KEY ||
+        process.env.FIMIPAY_API_KEY ||
+        process.env.FIMIPAY_KEY ||
         process.env.API_KEY ||
         ''
     ).trim().replace(/^Bearer\s+/i, '');
-
-    const rawSecret = (
-        process.env.SONICPESA_API_SECRET ||
-        process.env.SONICPESA_SECRET ||
-        process.env.X_API_SECRET ||
-        process.env.API_SECRET ||
-        ''
-    ).trim().replace(/^Bearer\s+/i, '');
-
-    return { apiKey: rawKey || rawSecret, apiSecret: rawSecret };
 }
 
-function getSonicPesaHeaders(overrideKey) {
-    const { apiKey, apiSecret } = getSonicPesaCredentials();
-    const effectiveKey = overrideKey || apiKey;
+function getFimiPayHeaders() {
     const headers = {
         'Content-Type': 'application/json',
         'Accept': 'application/json',
         'User-Agent': 'TechBoyTV-Backend/2.2'
     };
-    if (effectiveKey) {
-        headers['X-API-KEY'] = effectiveKey;
-    }
-    if (apiSecret) {
-        headers['X-API-SECRET'] = apiSecret;
+    const secretKey = getFimiPaySecretKey();
+    if (secretKey) {
+        headers['Authorization'] = `Bearer ${secretKey}`;
     }
     return headers;
 }
 
 /**
- * Normalizes Tanzanian phone numbers into 255XXXXXXXXX format required by SonicPesa.
+ * Normalizes Tanzanian phone numbers into 255XXXXXXXXX format required by FimiPay.
  * Accepts: 0712345678, 0612345678, +255712345678, 255712345678, 712345678
  */
 function normalizeTzPhone(rawPhone) {
@@ -114,13 +100,13 @@ function buildNhdEmbedUrl({ type, id, season = 1, episode = 1, query = {} }) {
 
 // Health Check
 app.get('/', (req, res) => {
-    const { apiKey } = getSonicPesaCredentials();
+    const secretKey = getFimiPaySecretKey();
     res.json({
         status: 'online',
-        server: 'TechBoy TV Backend Engine (NHDAPI + SonicPesa Powered)',
+        server: 'TechBoy TV Backend Engine (NHDAPI + FimiPay Powered)',
         provider: NHDAPI_BASE,
-        sonicPesaConfigured: Boolean(apiKey),
-        version: '2.1.0',
+        fimiPayConfigured: Boolean(secretKey),
+        version: '2.2.0',
         endpoints: {
             embedMovie: '/api/embed/movie/:tmdbId',
             embedTv: '/api/embed/tv/:tmdbId/:season/:episode',
@@ -365,29 +351,28 @@ app.get('/api/proxy', async (req, res) => {
 });
 
 // ============================================================================
-// SONICPESA DONATION & SERVER SUPPORT ENDPOINTS
+// FIMIPAY DONATION & SERVER SUPPORT ENDPOINTS
 // ============================================================================
 
 /**
- * Initiates a SonicPesa USSD Push order for Server Contribution (minimum TZS 1,000)
+ * Initiates a FimiPay USSD Push order for Server Contribution (minimum TZS 2,000)
  * POST /api/donate/initiate (or /api/payment/create_order)
- * Body: { phone: "07XXXXXXXX", amount: 1000, name?: "Mdau", email?: "..." }
+ * Body: { phone: "07XXXXXXXX", amount: 2000, name?: "Mdau", email?: "..." }
  */
 async function handleCreateDonationOrder(req, res) {
     try {
-        const { apiKey } = getSonicPesaCredentials();
-        if (!apiKey) {
+        const secretKey = getFimiPaySecretKey();
+        if (!secretKey) {
             return res.status(503).json({
                 success: false,
                 status: 'error',
-                message: 'SONICPESA_API_KEY haijawekwa kwenye Render Environment Variables.'
+                message: 'FIMIPAY_SECRET_KEY haijawekwa kwenye Render Environment Variables.'
             });
         }
 
         const rawPhone = req.body?.phone || req.body?.buyer_phone || req.body?.msisdn || '';
         const rawAmount = Number(req.body?.amount || 0);
         const buyerName = (req.body?.name || req.body?.buyer_name || 'Mdau wa TechBoy TV').trim() || 'Mdau wa TechBoy TV';
-        const buyerEmail = (req.body?.email || req.body?.buyer_email || 'support@techboytv.app').trim() || 'support@techboytv.app';
 
         const buyerPhone = normalizeTzPhone(rawPhone);
         if (!/^255[67]\d{8}$/.test(buyerPhone)) {
@@ -398,53 +383,50 @@ async function handleCreateDonationOrder(req, res) {
             });
         }
 
-        if (!rawAmount || isNaN(rawAmount) || rawAmount < 1000) {
+        if (!rawAmount || isNaN(rawAmount) || rawAmount < 2000) {
             return res.status(400).json({
                 success: false,
                 status: 'error',
-                message: 'Kiwango cha chini cha kuchangia seva ni TZS 1,000.'
+                message: 'Kiwango cha chini cha kuchangia seva ni TZS 2,000.'
             });
         }
 
-        const amountTzs = Math.round(rawAmount);
+        const amountTzs = Math.max(2000, Math.min(1000000, Math.round(rawAmount)));
+        const orderId = `TB_${Date.now()}_${Math.random().toString(16).slice(2, 8).toUpperCase()}`;
+
         const payload = {
-            buyer_name: buyerName,
-            buyer_email: buyerEmail,
+            buyer_name: String(buyerName).replace(/[^a-zA-Z0-9\s]/g, '').trim().slice(0, 100) || 'TechBoy User',
             buyer_phone: buyerPhone,
             amount: amountTzs,
-            currency: 'TZS'
+            currency: 'TZS',
+            order_id: orderId,
+            payment_method: 'mobile'
         };
 
-        console.log(`[SonicPesa] Initiating USSD Push -> phone=${buyerPhone}, amount=TZS ${amountTzs}`);
+        console.log(`[FimiPay] Initiating USSD Push -> phone=${buyerPhone}, amount=TZS ${amountTzs}`);
 
-        const spResponse = await axios.post(
-            `${SONICPESA_BASE_URL}/payment/create_order`,
+        const fimiResponse = await axios.post(
+            `${FIMIPAY_BASE_URL}/payment/create_order`,
             payload,
             {
-                headers: getSonicPesaHeaders(),
+                headers: getFimiPayHeaders(),
                 timeout: 30000,
                 validateStatus: () => true
             }
         );
 
-        const data = spResponse.data || {};
-        const orderId =
-            data?.data?.order_id ||
-            data?.order_id ||
-            data?.data?.reference ||
-            data?.reference ||
-            '';
+        const data = fimiResponse.data || {};
 
         const isSuccess =
-            (spResponse.status >= 200 && spResponse.status < 300) &&
-            (data?.status === 'success' || data?.success === true || Boolean(orderId));
+            (fimiResponse.status >= 200 && fimiResponse.status < 300) &&
+            data?.status !== 'error';
 
         if (!isSuccess) {
             const errMsg =
                 data?.message ||
                 data?.error ||
-                'Imeshindikana kutuma ombi la USSD kwenye simu yako. Hakikisha namba iko sahihi na ujaribu tena.';
-            console.error('[SonicPesa] create_order failed:', spResponse.status, data);
+                'Imeshindikana kutuma ombi la malipo kwenye simu yako. Hakikisha namba iko sahihi na ujaribu tena.';
+            console.error('[FimiPay] create_order failed:', fimiResponse.status, data);
             return res.status(400).json({
                 success: false,
                 status: 'error',
@@ -453,22 +435,25 @@ async function handleCreateDonationOrder(req, res) {
             });
         }
 
+        const returnedOrderId = data?.data?.order_id || orderId;
+        const paymentStatus = data?.data?.payment_status || 'PENDING';
+
         return res.json({
             success: true,
             status: 'success',
-            orderId: orderId,
+            orderId: returnedOrderId,
             amount: amountTzs,
             phone: buyerPhone,
-            paymentStatus: data?.data?.status || 'PENDING',
-            message: 'Ombi la kuchangia limetumwa kwenye simu yako! Tafadhali weka PIN yako ya M-Pesa / Tigo Pesa / Airtel Money / HaloPesa.',
+            paymentStatus: paymentStatus,
+            message: `Ombi la malipo (TSh ${amountTzs.toLocaleString()}) limetumwa kwenye simu yako! Tafadhali weka PIN yako ya M-Pesa / Mixx by Yas / Airtel Money / HaloPesa.`,
             data: data?.data || data
         });
     } catch (error) {
-        console.error('[SonicPesa] Exception in handleCreateDonationOrder:', error.message);
+        console.error('[FimiPay] Exception in handleCreateDonationOrder:', error.message);
         return res.status(500).json({
             success: false,
             status: 'error',
-            message: 'Hitilafu ya kuwasiliana na SonicPesa: ' + error.message
+            message: 'Hitilafu ya kuwasiliana na FimiPay: ' + error.message
         });
     }
 }
@@ -477,17 +462,17 @@ app.post('/api/donate/initiate', handleCreateDonationOrder);
 app.post('/api/payment/create_order', handleCreateDonationOrder);
 
 /**
- * Checks SonicPesa Order Status
+ * Checks FimiPay Order Status
  * POST /api/donate/status (or GET /api/donate/status/:orderId or POST /api/payment/order_status)
  */
 async function handleCheckDonationStatus(req, res) {
     try {
-        const { apiKey } = getSonicPesaCredentials();
-        if (!apiKey) {
+        const secretKey = getFimiPaySecretKey();
+        if (!secretKey) {
             return res.status(503).json({
                 success: false,
                 status: 'error',
-                message: 'SONICPESA_API_KEY haijawekwa kwenye seva.'
+                message: 'FIMIPAY_SECRET_KEY haijawekwa kwenye seva.'
             });
         }
 
@@ -508,17 +493,17 @@ async function handleCheckDonationStatus(req, res) {
             });
         }
 
-        const spResponse = await axios.post(
-            `${SONICPESA_BASE_URL}/payment/order_status`,
+        const fimiResponse = await axios.post(
+            `${FIMIPAY_BASE_URL}/payment/order_status`,
             { order_id: orderId },
             {
-                headers: getSonicPesaHeaders(),
+                headers: getFimiPayHeaders(),
                 timeout: 20000,
                 validateStatus: () => true
             }
         );
 
-        const data = spResponse.data || {};
+        const data = fimiResponse.data || {};
         const rawStatus = String(
             data?.data?.payment_status ||
             data?.data?.status ||
@@ -539,12 +524,12 @@ async function handleCheckDonationStatus(req, res) {
             orderId,
             paymentStatus: normalizedStatus,
             rawStatus,
-            transId: data?.data?.transid || data?.transid || '',
+            transId: data?.data?.transid || data?.data?.trans_id || data?.transid || '',
             amount: data?.data?.amount || data?.amount || 0,
             data: data?.data || data
         });
     } catch (error) {
-        console.error('[SonicPesa] Exception in handleCheckDonationStatus:', error.message);
+        console.error('[FimiPay] Exception in handleCheckDonationStatus:', error.message);
         return res.status(500).json({
             success: false,
             status: 'error',
@@ -559,12 +544,12 @@ app.get('/api/donate/status/:orderId', handleCheckDonationStatus);
 app.post('/api/payment/order_status', handleCheckDonationStatus);
 
 /**
- * SonicPesa Webhook Endpoint
- * Configure in SonicPesa Dashboard -> https://<your-render-url>/api/donate/webhook
+ * FimiPay Webhook Endpoint
+ * Configure in FimiPay Dashboard -> https://<your-render-url>/api/donate/webhook
  */
 app.post('/api/donate/webhook', (req, res) => {
     try {
-        console.log('[SonicPesa Webhook] Received payment event:', JSON.stringify(req.body));
+        console.log('[FimiPay Webhook] Received payment event:', JSON.stringify(req.body));
         return res.status(200).json({ received: true, status: 'ok' });
     } catch (e) {
         return res.status(200).json({ received: true });
@@ -573,9 +558,9 @@ app.post('/api/donate/webhook', (req, res) => {
 
 app.listen(PORT, () => {
     console.log(`===============================================`);
-    console.log(`TechBoy TV Backend Engine v2.1.0 (NHDAPI + SonicPesa) running on port ${PORT}`);
+    console.log(`TechBoy TV Backend Engine v2.2.0 (NHDAPI + FimiPay) running on port ${PORT}`);
     console.log(`Test Movie Embed: http://localhost:${PORT}/api/embed/movie/550`);
     console.log(`Test Movie DL:    http://localhost:${PORT}/api/download/movie/550`);
-    console.log(`SonicPesa Donate: POST http://localhost:${PORT}/api/donate/initiate`);
+    console.log(`FimiPay Donate:   POST http://localhost:${PORT}/api/donate/initiate`);
     console.log(`===============================================`);
 });
